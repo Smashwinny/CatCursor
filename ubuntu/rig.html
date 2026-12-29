@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CatCursor · 骨架观察室</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10181d;color:#eff4ec;font:16px system-ui,sans-serif}
+main{max-width:1150px;margin:auto;padding:4vw}header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+h1{font-size:clamp(23px,3vw,34px)}small,output,footer{color:#a4babf;font:14px monospace}
+section{display:grid;grid-template-columns:1fr 290px;gap:18px}
+article,aside{background:#1b282e;border:1px solid #324448;border-radius:20px;padding:22px}
+canvas{display:block;width:100%;background:radial-gradient(#435357 1px,transparent 1px) center/21px 21px}
+label{display:block;margin:18px 0 8px}select,button{background:#304247;color:white;font:inherit;border:none;border-radius:9px;padding:9px 14px;cursor:pointer}
+button:hover{background:#415960}input,select{width:100%;accent-color:#75ebcb}input[type=checkbox]{width:auto}
+#play{background:#82e3ca;color:#102528}footer{margin-top:24px;flex-wrap:wrap}b{color:#ffbb73}em{color:#70ebd3;font-style:normal}
+@media(max-width:780px){section{grid-template-columns:1fr}article{padding:10px}}
+</style>
+<main>
+<header><h1>CatCursor · 骨架观察室</h1><small>POSE / 01</small></header>
+<section><article>
+<div class="row"><em>● 躯干与左肢</em><b>● 右肢</b><span>○ 尾链</span></div>
+<canvas width="1200" height="900"></canvas>
+<input id="time" aria-label="动作进度" type="range" min="0" max="1000" value="0">
+<div class="row"><button id="play">暂停</button><button id="step">下一帧</button><output id="clock"></output></div>
+</article>
+<aside>
+<select id="clip" aria-label="动作"></select>
+<label><input type="checkbox" id="skin" checked> 显示外形　<input type="checkbox" id="bones" checked> 骨架</label>
+<div id="controls"></div>
+<button id="reset">还原参数</button>
+</aside></section>
+<footer><span id="stats"></span><span>拖动时间轴暂停 · 单步 1/60 秒</span></footer>
+</main>
+<script src="../macOS/animals.js"></script>
+<script>
+const $=id=>document.getElementById(id), ctx=document.querySelector('canvas').getContext('2d');
+const names=['待机','走路','奔跑','坐下','等待','趴下','睡眠','醒来','左爪','右爪','双爪','跌倒','转圈','伸展','叫唤','翻滚'];
+CatClips.names.forEach((key,i)=>$('clip').add(new Option(names[i]+' · '+key,key)));
+$('clip').value='walk';
+const params=[
+ ['yaw','身体朝向 (°)',-180,180,55],['paw','左前爪抬高',0,28,0],
+ ['tail','尾巴侧弯 (°)',-120,120,0],['speed','播放速度 (%)',5,150,50]
+];
+for(const [id,title,min,max,val] of params){
+ $('controls').insertAdjacentHTML('beforeend',`<label class="row" for="${id}">${title}<output id="${id}Val"></output></label><input id="${id}" type="range" min="${min}" max="${max}" value="${val}">`);
+}
+let t=0,playing=true,last=performance.now(),dirty=true;
+const clip=()=>CatClips.clips[$('clip').value];
+function pause(){playing=false;$('play').textContent='播放';dirty=true}
+$('play').onclick=()=>{if(playing)return pause();playing=true;$('play').textContent='暂停'};
+$('step').onclick=()=>{pause();t=(t+1/60/clip().duration)%1};
+$('time').oninput=()=>{pause();t=$('time').value/1000};
+$('clip').onchange=()=>{t=0;dirty=true};
+$('reset').onclick=()=>{for(const [id,,,,val] of params)$(id).value=val;dirty=true};
+document.oninput=()=>dirty=true;
+function draw(){
+ const c=clip(),p=c.pose(t,0);
+ for(const [id] of params)$(id+'Val').value=$(id).value;
+ p.root.yaw+=$('yaw').value*CatPose.DEG;
+ p.legFL.y+=Number($('paw').value);
+ p.tail.curlSide+=$('tail').value*CatPose.DEG;
+ const s=CatRig.solve(p);
+ ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,1200,900);
+ ctx.translate(600,640);ctx.scale(6,6);
+ if($('skin').checked)CatRig.draw(ctx,p,{x:0,y:0,scale:1});
+ function chain(color,...joints){
+  const points=joints.map(CatRig.project);
+  ctx.strokeStyle=color;ctx.lineWidth=.8;ctx.beginPath();
+  for(const v of points)ctx.lineTo(v.x,v.y);
+  ctx.stroke();
+  for(const v of points){
+   ctx.beginPath();ctx.arc(v.x,v.y,1.05,0,2*Math.PI);
+   ctx.fillStyle='#182127';ctx.fill();ctx.stroke();
+  }
+ }
+ if($('bones').checked){
+  chain('#f3eddb',s.pelvis,...s.tail);
+  chain('#70ebd3',s.pelvis,s.spine,s.chest,s.neck,s.head);
+  for(const side of ['L','R']){
+   const color=side==='L'?'#70ebd3':'#ffb358',ear=s['ear'+side];
+   chain(color,s.head,ear.base,ear.tip);
+   for(const end of ['F','B']){
+    const leg=s['leg'+end+side];
+    chain(color,end==='F'?s.chest:s.pelvis,leg.hip,leg.knee,leg.paw,leg.toe);
+   }
+  }
+ }
+ $('time').value=t*1000;
+ $('clock').value=(t*c.duration).toFixed(3)+' / '+c.duration+' s';
+ const v=s.legFL.paw;
+ $('stats').textContent='左前爪求解坐标 ('+[v.x,v.y,v.z].map(n=>n.toFixed(1)).join(', ')+')  ·  尾巴 '+(s.tail.length-1)+' 段';
+}
+function tick(now){
+ if(playing)t=(t+Math.min(100,now-last)*$('speed').value/100000/clip().duration)%1;
+ last=now;
+ if(playing||dirty)draw();
+ dirty=false;requestAnimationFrame(tick);
+}
+draw();requestAnimationFrame(tick);
+</script>
+</html>

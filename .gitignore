@@ -9,3 +9,6 @@ dist/
 *.key
 *.mobileprovision
 *.provisionprofile
+
+tmp/
+__pycache__/
