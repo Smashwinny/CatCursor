@@ -1,5 +1,7 @@
 **素材来源**　[@bitan_builds](https://x.com/bitan_builds)
 
+> **Windows x64 低占用版**　此分支恢复了本项目的 Win32 版本。鼠标静止约 4.4 秒后，小猫睡着并停止刷新。请查看 [Windows 安装、构建与性能自测](Windows/native/README.md)。下方的 Mac 下载链接指向上游项目。
+
 <p align="center"><img src="Assets/AppIcon.png" width="136" alt="黑猫伸爪推着一团金色毛线"></p>
 <h1 align="center">猫猫光标</h1>
 
@@ -48,7 +50,7 @@
 | --- | --- | --- |
 | [@libook](https://github.com/libook) | [CatCursor-Windows](https://github.com/libook/CatCursor-Windows) | 支持 Windows 10（2004 及以上）和 Windows 11，均为 x64。提供六款动态皮肤，激光指针随操作切换形状，触摸板双指滚动可让猫咪翻滚，静止后自动休眠。 |
 
-本仓库只维护和发布 macOS 版。欢迎开发者独立打造更好用的 Windows 动物光标，并通过[修改 README 的 PR](https://github.com/SpaceX-Vision/CatCursor/edit/main/README.md) 在这里分享自己的项目。
+上游主分支只维护和发布 macOS 版。欢迎开发者独立打造更好用的 Windows 动物光标，并通过[修改 README 的 PR](https://github.com/SpaceX-Vision/CatCursor/edit/main/README.md) 在这里分享自己的项目。
 
 **只收录完全开源的软件，不接受闭源或伪开源项目。** 请提供公开的源码仓库、明确的开源许可证和可复现的构建步骤。用户应能用公开的源码和必要资源自行构建完整应用。只提供安装包、只开放部分代码或依赖未公开核心组件的项目不予收录。
 

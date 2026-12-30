@@ -2,6 +2,8 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <array>
+#include <vector>
+#include <cstring>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -16,16 +18,16 @@ inline void hr(HRESULT result) { check(SUCCEEDED(result)); }
 struct Bitmap {
     int id=-1, width=0,height=0,x=0,y=0;
     double scale=0;
-    HBITMAP image=nullptr;
-    ~Bitmap() {if(image) DeleteObject(image);}
+    std::vector<BYTE> pixels;
 };
 
-// All frames are embedded compressed. Only a bounded set of scaled, premultiplied
-// DIBs is resident in the cache. No full-screen surface or graphics device.
+// Only a bounded set of scaled, premultiplied BGRA frames is resident.
+// Yarn has separate slots so decoding it cannot evict the current cat frame.
 class Atlas {
     ComPtr<IWICImagingFactory> factory;
     const BYTE* bytes=nullptr;
-    std::array<Bitmap,40> cache; // Fits the 36-frame sleep loop.
+    std::array<Bitmap,64> cache;
+    std::array<Bitmap,ball.count> yarn;
     unsigned next=0;
 public:
     void init(){
@@ -35,9 +37,10 @@ public:
         bytes=static_cast<const BYTE*>(LockResource(LoadResource(nullptr,res)));
         check(bytes!=nullptr);
     }
-    Bitmap& get(int id,double scale){
+    const Bitmap& get(int id,double scale){
         for(auto& b:cache) if(b.id==id && b.scale==scale) return b;
-        auto& b=cache[next++%cache.size()];
+        auto& b=id>=ball.first ? yarn.at(id-ball.first) : cache[next++%cache.size()];
+        if(b.id==id && b.scale==scale)return b;
         const Frame& f=reinterpret_cast<const Frame*>(bytes)[id];
         ComPtr<IWICStream> stream;
         hr(factory->CreateStream(&stream));
@@ -55,40 +58,105 @@ public:
         ComPtr<IWICBitmapScaler> scaled;
         hr(factory->CreateBitmapScaler(&scaled));
         hr(scaled->Initialize(rgba.Get(),b.width,b.height,WICBitmapInterpolationModeLinear));
-        BITMAPINFO info{};
-        info.bmiHeader={sizeof(BITMAPINFOHEADER),b.width,-b.height,1,32,BI_RGB};
-        void* pixels=nullptr;
-        if(b.image) DeleteObject(b.image);
-        b.image=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
-        check(b.image!=nullptr);
-        hr(scaled->CopyPixels(nullptr,4*b.width,4*b.width*b.height,static_cast<BYTE*>(pixels)));
+        b.pixels.resize(4*b.width*b.height);
+        hr(scaled->CopyPixels(nullptr,4*b.width,UINT(b.pixels.size()),b.pixels.data()));
         b.id=id;b.scale=scale;
         return b;
     }
 };
+
+struct Sprite {
+    int id=-1;
+    LONG x=0,y=0;
+    int alpha=255;
+    bool operator==(const Sprite& other) const {
+        return id==other.id && x==other.x && y==other.y && alpha==other.alpha;
+    }
+    RECT bounds(const Bitmap& b) const {
+        LONG l=x+b.x,t=y+b.y;
+        return {l,t,l+b.width,t+b.height};
+    }
+};
+
+// Leave room for short moves inside the transparent window. Changing HWND
+// position/size on every pose is much more expensive than updating a dirty rect.
 struct Layer {
     HWND hwnd=nullptr;
     HDC dc=CreateCompatibleDC(nullptr);
-    int last=-1,opacity=0;
+    HBITMAP image=nullptr;
+    BYTE* pixels=nullptr;
+    SIZE size{};
+    POINT origin{};
+    RECT painted{};
+    Sprite last,overlay;
     double zoom=0;
-    POINT pos{};
-    ~Layer(){DeleteDC(dc);}
-    void hide(){if(last!=-1)ShowWindow(hwnd,SW_HIDE);last=-1;}
-    void show(Atlas& atlas,int id,double scale,double x,double y,int alpha=255){
-        auto& b=atlas.get(id,scale);
-        POINT p{LONG(std::round(x))+b.x,LONG(std::round(y))+b.y};
-        if(last==id && zoom==scale && alpha==opacity){
-            if(p.x!=pos.x||p.y!=pos.y)
-                SetWindowPos(hwnd,nullptr,p.x,p.y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
-        }else{
-            auto old=SelectObject(dc,b.image);
-            SIZE sz{b.width,b.height}; POINT src{};
-            BLENDFUNCTION blend{AC_SRC_OVER,0,BYTE(alpha),AC_SRC_ALPHA};
-            auto ok=UpdateLayeredWindow(hwnd,nullptr,&p,&sz,dc,&src,0,&blend,ULW_ALPHA);
-            SelectObject(dc,old);
-            check(ok!=FALSE);
-            if(last==-1) ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+
+    ~Layer(){DeleteDC(dc);if(image)DeleteObject(image);}
+    void hide(){
+        if(last.id!=-1)ShowWindow(hwnd,SW_HIDE);
+        last={};overlay={};
+    }
+    void allocate(LONG width,LONG height){
+        constexpr LONG padding=304;
+        size={width+padding,height+padding};
+        BITMAPINFO info{};
+        info.bmiHeader={sizeof(BITMAPINFOHEADER),size.cx,-size.cy,1,32,BI_RGB};
+        void* data=nullptr;
+        auto next=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&data,nullptr,0);
+        check(next!=nullptr);
+        if(!SelectObject(dc,next)){DeleteObject(next);check(false);}
+        if(image)DeleteObject(image);
+        image=next;pixels=static_cast<BYTE*>(data);
+        std::memset(pixels,0,4*size.cx*size.cy);
+        painted={};
+    }
+    BYTE* row(LONG x,LONG y){return pixels+4*(y*size.cx+x);}
+    void draw(const Bitmap& b,RECT rect,int opacity,bool over){
+        for(int y=0;y<b.height;++y){
+            auto dst=row(rect.left-origin.x,rect.top-origin.y+y);
+            auto src=b.pixels.data()+4*b.width*y;
+            if(!over && opacity==255){
+                std::memcpy(dst,src,4*b.width);
+                continue;
+            }
+            // Source-over in premultiplied BGRA, including the yarn fade.
+            for(int x=0;x<b.width;++x,src+=4,dst+=4){
+                int remaining=255-(opacity*src[3]+127)/255;
+                for(int c=0;c<4;++c)
+                    dst[c]=BYTE((opacity*src[c]+remaining*dst[c]+127)/255);
+            }
         }
-        pos=p;last=id;zoom=scale;opacity=alpha;
+    }
+    void show(Atlas& atlas,double scale,Sprite base,Sprite top={}){
+        if(last==base && overlay==top && zoom==scale)return;
+        const auto& b=atlas.get(base.id,scale);
+        RECT first=base.bounds(b),bounds=first,second{};
+        const Bitmap* extra=nullptr;
+        if(top.id>=0){
+            extra=&atlas.get(top.id,scale);
+            second=top.bounds(*extra);
+            UnionRect(&bounds,&first,&second);
+        }
+        LONG w=bounds.right-bounds.left,h=bounds.bottom-bounds.top;
+        bool reset=last.id<0 || zoom!=scale || bounds.left<origin.x || bounds.top<origin.y ||
+                   bounds.right>origin.x+size.cx || bounds.bottom>origin.y+size.cy;
+        if(zoom!=scale || w>size.cx || h>size.cy)allocate(w,h);
+        if(reset)origin={bounds.left-(size.cx-w)/2,bounds.top-(size.cy-h)/2};
+
+        OffsetRect(&bounds,-origin.x,-origin.y);
+        RECT dirty{};
+        UnionRect(&dirty,&painted,&bounds);
+        for(LONG y=painted.top;y<painted.bottom;++y)
+            std::memset(row(painted.left,y),0,4*(painted.right-painted.left));
+        draw(b,first,base.alpha,false);
+        if(extra)draw(*extra,second,top.alpha,true);
+
+        BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+        POINT src{};
+        UPDATELAYEREDWINDOWINFO update{sizeof(update),nullptr,reset?&origin:nullptr,
+            reset?&size:nullptr,dc,&src,0,&blend,ULW_ALPHA,reset?nullptr:&dirty};
+        check(UpdateLayeredWindowIndirect(hwnd,&update)!=FALSE);
+        if(last.id<0)ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+        painted=bounds;last=base;overlay=top;zoom=scale;
     }
 };
