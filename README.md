@@ -1,6 +1,6 @@
 **素材来源**　[@bitan_builds](https://x.com/bitan_builds)
 
-> **Windows x64 低占用版**　此分支恢复了本项目的 Win32 版本。鼠标静止约 4.4 秒后，小猫睡着并停止刷新。请查看 [Windows 安装、构建与性能自测](Windows/native/README.md)。下方的 Mac 下载链接指向上游项目。
+> **Windows x64 1.3.0**　小猫随屏幕刷新连续转身，支持八种毛色。默认静止约 4.4 秒后停止刷新。查看 [Windows 安装、构建与性能自测](Windows/native/README.md)。下方的 Mac 下载链接指向上游项目。
 
 <p align="center"><img src="Assets/AppIcon.png" width="136" alt="黑猫伸爪推着一团金色毛线"></p>
 <h1 align="center">猫猫光标</h1>

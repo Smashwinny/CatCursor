@@ -1,78 +1,50 @@
-/* Bake the same rig used by macOS. The Windows executable needs only the
-   cropped PNG frames and their offsets, never Node or a browser. */
-const {createCanvas} = require('@napi-rs/canvas');
+// Build-time adapter for the same rig used on macOS. Capture the 3-D ellipsoids
+// *before* projection, including the original foot squash and ear taper.
+// No baked viewing directions, raster images or JavaScript VM at runtime.
 const fs = require('node:fs');
 const path = require('node:path');
-require('../../Resources/cat.js');
-const yarn = Function(fs.readFileSync('../../Resources/yarn.js','utf8')+';return createYarn()')();
+const vm = require('node:vm');
 const out = process.argv[2];
 fs.mkdirSync(out,{recursive:true});
-const table = [], frames = [], header = [];
-const scale=2, origin=300, tau=2*Math.PI;
-const canvas = createCanvas(600,600), ctx=canvas.getContext('2d');
-const small = createCanvas(1,1);
-function capture(draw) {
-    ctx.resetTransform();
-    ctx.clearRect(0,0,600,600);
-    ctx.save();
-    ctx.translate(origin,origin);
-    ctx.scale(scale,scale);
-    draw(ctx);
-    ctx.restore();
-    const pixels=canvas.data();
-    let x0=600,y0=600,x1=0,y1=0;
-    for(let i=3;i<pixels.length;i+=4) {
-        if(!pixels[i])continue;
-        const x=(i>>2)%600,y=Math.floor(i/2400);
-        x0=Math.min(x,x0);x1=Math.max(x,x1);
-        y0=Math.min(y,y0);y1=Math.max(y,y1);
-    }
-    if(x0<=0||y0<=0||x1>=599||y1>=599||x0>x1)throw Error('clipped or blank frame');
-    const w=x1-x0+1,h=y1-y0+1;
-    small.width=w;small.height=h;
-    small.getContext('2d').drawImage(canvas,x0,y0,w,h,0,0,w,h);
-    const png=small.toBuffer('image/png');
-    table.push([x0-origin,y0-origin,w,h,0,png.length]);
-    frames.push(png);
-}
-function clip(name,dirs,count,draw) {
-    header.push('constexpr Clip '+name+'{'+[frames.length,dirs,count].join(',')+'};');
-    for(let d=0;d<dirs;d++)for(let f=0;f<count;f++)draw(tau*d/dirs,f,count);
-}
-for(const coat of ['black','orange']) {
-    if(coat==='orange')header.push('constexpr int coatOffset = '+frames.length+';');
-    for(const [key,dirs,count] of [
-        ['walk',16,24],['run',16,20],['idle',16,6],['stretch',16,8],
-        ['pawLeft',8,15],['pawRight',8,15],['pawBoth',8,18],
-        ['sit',1,18],['lieDown',1,40],['sleep',1,36],['wake',1,26],
-        ['roll',1,26],['spinFall',1,74],['purr360',1,56]
-    ]) {
-        const c=CatClips.clips[key];
-        clip(coat+'_'+key,dirs,count,(angle,f,n)=>{
-            const yaw=dirs===1? -Math.PI/4 : angle;
-            const t=f/(c.loop?n:n-1);
-            const pose=key==='stretch'?CatClips.stretchAt(t,24):c.pose(t,yaw);
-            pose.root.yaw+=yaw;
-            if(key==='sleep')pose.fx.phase=t;
-            capture(g=>CatRig.draw(g,pose,{coat}));
-        });
+const rig = fs.readFileSync(path.join(__dirname,'../../macOS/animals.js'),'utf8');
+const capture = 'Q[w]=e,Nq[w]=r.y';
+const project = 'Pq(m,r,!1),e.save()';
+if (!rig.includes(capture) || !rig.includes(project)) throw Error('Rig changed: check the geometry export points');
+const runtime = vm.createContext({parts:[]});
+vm.runInContext(rig.replace(capture,'kA.parts.push([e,r.x,r.y,r.z,V,a,E,I,R,T]),'+capture)
+    .replace(project,'Pq(m,r,!1);return m;e.save()'),runtime);
+const {CatRig,CatClips} = runtime;
+const header=[], samples=[];
+let expectedParts;
+for(const name of ['idle','walk','run','sit','lieDown','sleep','wake','pawLeft','pawRight','pawBoth','spinFall','purr360','stretch','roll']){
+    const clip=CatClips.clips[name];
+    const count=Math.max(40, Math.ceil(clip.duration*36));
+    header.push('constexpr Clip '+name+'{'+samples.length+','+count+','+clip.loop+'};');
+    // Include the end sample for seamless interpolation through a loop boundary.
+    for(let i=0;i<=count;++i){
+        const t=clip.loop && i===count ? 0 : i/count;
+        const pose=name==='stretch'?CatClips.stretchAt(t,24):clip.pose(t,0);
+        runtime.parts.length=0;
+        const body=CatRig.draw({},pose,{coat:'black'});
+        const ids=runtime.parts.map(p=>p[0]);
+        if(!expectedParts) expectedParts=ids;
+        if(ids.join()!==expectedParts.join())throw Error('Inconsistent rig topology in '+name);
+        const values=runtime.parts.flatMap(p=>p.slice(1));
+        for(const v of [body.headAxes.x,body.headAxes.y,body.headAxes.z,body._.back]){
+            values.push(v.x,v.y,v.z);
+        }
+        values.push(pose.eyes.open,pose.eyes.happy,pose.eyes.dizzy,pose.eyes.phase,
+            pose.shadow.alpha,pose.shadow.scale,pose.fx.impactL,pose.fx.impactR);
+        if(!values.every(Number.isFinite))throw Error('Invalid pose '+name);
+        samples.push(new Float32Array(values));
     }
 }
-yarn.bounds(-500,1000,-500,500,1,true);
-const b=yarn.b;
-b.x=b.z=0;
-clip('ball',1,32,(_,f,n)=>{
-    yarn.carry(b.x+tau*b.r/n,0,1/60);
-    b.x=0;
-    b.tail.forEach((p,i)=>{p.x=i*3.4;p.z=7*Math.sin(i*.62+tau*f/n)});
-    capture(g=>yarn.draw(g));
-});
-let offset=table.length*24;
-const bytes=Buffer.alloc(offset);
-table.forEach((row,i)=>{
-    row[4]=offset;offset+=row[5];
-    row.forEach((v,j)=>bytes.writeInt32LE(v,i*24+j*4));
-});
-fs.writeFileSync(path.join(out,'frames.bin'),Buffer.concat([bytes,...frames]));
-fs.writeFileSync(path.join(out,'clips.h'),header.join('\n'));
-console.log(frames.length,'frames,',offset,'bytes');
+const data=Buffer.concat(samples.map(a=>Buffer.from(a.buffer)));
+// The shader indexes individual joints. Checking the totals alone would
+// silently put markings on the wrong parts if the rig were reordered.
+if(expectedParts.join('')!=='0000000001111112222223333334444445555555555555677777768888886')
+    throw Error('Update shader for layout: '+expectedParts);
+header.unshift('constexpr unsigned poseCount='+samples.length+';');
+fs.writeFileSync(path.join(out,'poses.h'),header.join('\n')+'\n');
+fs.writeFileSync(path.join(out,'poses.bin'),data);
+console.log(samples.length+' poses, '+expectedParts.length+' ellipsoids per pose, '+data.length+' bytes');

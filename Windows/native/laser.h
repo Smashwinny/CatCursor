@@ -49,10 +49,10 @@ struct Laser {
         GetModuleFileName(nullptr,exe,MAX_PATH);
         swprintf_s(cmd,L"\"%s\" --guard %p %p",exe,parent,active);
         STARTUPINFO si{};si.cb=sizeof(si);
-        PROCESS_INFORMATION pi{};
-        BOOL ok=CreateProcess(exe,cmd,nullptr,nullptr,TRUE,0,nullptr,nullptr,&si,&pi);
+        PROCESS_INFORMATION child{};
+        BOOL ok=CreateProcess(exe,cmd,nullptr,nullptr,TRUE,0,nullptr,nullptr,&si,&child);
         CloseHandle(parent);check(ok!=FALSE);
-        CloseHandle(pi.hThread);guard=pi.hProcess;
+        CloseHandle(child.hThread);guard=child.hProcess;
     }
     void set(int target){
         if(mode==target)return;

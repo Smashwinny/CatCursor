@@ -1,0 +1,44 @@
+diff --git a/Windows/native/main.cpp b/Windows/native/main.cpp
+index 4e63fe4..d4040bb 100644
+--- a/Windows/native/main.cpp
++++ b/Windows/native/main.cpp
+@@ -275,14 +275,16 @@ struct App {
+                     if(benchmark){
+                         double u=t-start;
+-                        if(u>=10){
+-                            std::ofstream out("benchmark.txt");
+-                            out<<"seconds "<<u<<" frames "<<total<<" fps "<<total/u<<" minimum_interval_ms "<<shortest*1000<<"\n";
+-                            check(shortest>=interval && total>0);break;
++                        static int warmFrames=0;
++                        static double warmTime=0;
++                        static ULONG64 cyclesStart=0;
++                        if(u>=7 && !warmFrames){warmTime=t;warmFrames=total;QueryProcessCycleTime(GetCurrentProcess(),&cyclesStart);}
++                        if(warmFrames && t-warmTime>=60){
++                            ULONG64 end=0;
++                            QueryProcessCycleTime(GetCurrentProcess(),&end);
++                            std::ofstream out("benchmark-idle.txt");
++                            out<<"sleep_seconds "<<t-warmTime<<" idle_frames "<<total-warmFrames<<" sleep_cycles "<<end-cyclesStart<<"\n";
++                            break;
+                         }
+-                        p={LONG(700+350*sin(u*4)),LONG(600+210*sin(u*6))};
+-                        pet.drag=u>=3&&u<6;
+-                        if(u>=6&&pet.released<0)pet.released=t;
+-                        pet.orange=u>=7;
+-                        if(u>=8&&pet.actionTime<0)pet.play(black_roll,.64,t);
++                        p={700,600};pet.orange=false;
+                     }else{
+                         if(held && !(GetAsyncKeyState(VK_LBUTTON)&0x8000)){
+@@ -321,5 +323,5 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
+     if(!wcsncmp(args,L"--guard ",8))return guardMain(args);
+     if(!wcscmp(args,L"--restore"))return restoreScheme()?0:1;
+-    HANDLE single=CreateMutex(nullptr,FALSE,L"Local\\CatCursor.Windows");
++    HANDLE single=CreateMutex(nullptr,FALSE,L"Local\\CatCursor.HistoricalTest");
+     if(!single||GetLastError()==ERROR_ALREADY_EXISTS)return 2;
+     if(FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)))return 1;
+@@ -327,5 +329,5 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int){
+     try{
+         App app;
+-        app.benchmark=!wcscmp(args,L"--benchmark");
++        app.benchmark=true;
+         app.init(instance);app.run();
+     }catch(...){
